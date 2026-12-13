@@ -6,6 +6,7 @@ function Login({ showToast }) {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [showPassword, setShowPassword] = useState(false);
+    const [isResending, setIsResending] = useState(false);
 
     const navigate = useNavigate();
 
@@ -43,6 +44,47 @@ function Login({ showToast }) {
         }
     }
 
+    async function handleResendVerification() {
+        if (!email.trim()) {
+            showToast("Please enter your email address first.", "error");
+            return;
+        }
+
+        setIsResending(true);
+
+        try {
+            const response = await fetch(
+                "https://task-manager-api-en4z.onrender.com/resend-verification",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({ email })
+                }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                showToast(data.error || "Unable to resend verification code.", "error");
+                return;
+            }
+
+            showToast(data.message || "Verification code sent. Check your email.", "success");
+
+            navigate("/verify-email", {
+                state: { email }
+            });
+
+        } catch (error) {
+            console.error("Resend verification error:", error);
+            showToast("Something went wrong. Please try again.", "error");
+        } finally {
+            setIsResending(false);
+        }
+    }
+
     return (
         <div className="auth-page">
             <div className="auth-card">
@@ -57,6 +99,7 @@ function Login({ showToast }) {
                             placeholder="Enter your email"
                             value={email}
                             onChange={(event) => setEmail(event.target.value)}
+                            required
                         />
                     </div>
 
@@ -69,6 +112,7 @@ function Login({ showToast }) {
                                 placeholder="Enter your password"
                                 value={password}
                                 onChange={(event) => setPassword(event.target.value)}
+                                required
                             />
 
                             <button
@@ -85,6 +129,18 @@ function Login({ showToast }) {
                         Login
                     </button>
                 </form>
+
+                <p>
+                    Didn't receive your verification code?
+                </p>
+
+                <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    disabled={isResending}
+                >
+                    {isResending ? "Sending..." : "Resend Verification Code"}
+                </button>
 
                 <p>
                     Don't have an account?{" "}
