@@ -7,7 +7,6 @@ import db from "./db.js";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import authenticateToken from "./authMiddleware.js";
-import nodemailer from "nodemailer";
 import rateLimit from "express-rate-limit";
 import { randomInt, createHmac } from "crypto";
 
@@ -53,21 +52,7 @@ const resendLimiter = rateLimit({
     }
 });
 
-const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS
-    }
-});
 
-transporter.verify((error, success) => {
-    if (error) {
-        console.log("Email connection failed:", error);
-    } else {
-        console.log("Email server is ready to send messages.");
-    }
-});
 
 function generateVerificationCode() {
     return randomInt(100000, 1000000).toString();
@@ -84,15 +69,33 @@ function getVerificationExpiry() {
 }
 
 async function sendVerificationEmail(email, code) {
-    await transporter.sendMail({
-        from: process.env.EMAIL_USER,
-        to: email,
-        subject: "Verify Your Task Manager Account",
-        text: `Your verification code is ${code}. It expires in 10 minutes.`
+    const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+            "Authorization": `Bearer ${process.env.RESEND_API_KEY}`,
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            from: "Task Manager <onboarding@resend.dev>",
+            to: [email],
+            subject: "Verify Your Task Manager Account",
+            text: `Your verification code is ${code}. It expires in 10 minutes.`
+        })
     });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+        console.error("Resend email error:", result);
+        throw new Error("Unable to send verification email.");
+    }
+
+    console.log("Verification email sent successfully.");
 }
 
 const app = express();
+
+app.set("trust proxy", 1);
 const PORT = process.env.PORT || 5001;
 
 const allowedOrigins = [
@@ -564,18 +567,32 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
 
         // Send verification email
         try {
-            await transporter.sendMail({
-                from: process.env.EMAIL_USER,
-                to: newEmail,
-                subject: "Verify Your New Email Address",
-                html: `
-                    <h2>Email Change Verification</h2>
-                    <p>Your verification code is:</p>
-                    <h1>${verificationCode}</h1>
-                    <p>This code expires in 10 minutes.</p>
-                    <p>If you did not request this change, please ignore this email.</p>
-                `
+            const response = await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: {
+                    "Authorization": `Bearer ${process.env.RESEND_API_KEY}`,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    from: "Task Manager <onboarding@resend.dev>",
+                    to: [newEmail],
+                    subject: "Verify Your New Email Address",
+                    html: `
+            <h2>Email Change Verification</h2>
+            <p>Your verification code is:</p>
+            <h1>${verificationCode}</h1>
+            <p>This code expires in 10 minutes.</p>
+            <p>If you did not request this change, please ignore this email.</p>
+        `
+                })
             });
+
+            const result = await response.json();
+
+            if (!response.ok) {
+                console.error("Resend email error:", result);
+                throw new Error("Unable to send email change verification.");
+            }
 
         } catch (emailError) {
             console.error("Email sending failed:", emailError);
