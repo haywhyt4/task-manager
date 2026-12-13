@@ -49,7 +49,7 @@ function Register({ showToast }) {
         setConfirmPasswordError("");
 
         try {
-            const response = await fetch("http://localhost:5001/register", {
+            const response = await fetch("https://task-manager-api-en4z.onrender.com/register", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"

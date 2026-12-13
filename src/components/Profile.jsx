@@ -99,7 +99,7 @@ function Profile({ settingsOnly = false }) {
             const token = sessionStorage.getItem("token");
 
             const response = await fetch(
-                "http://localhost:5001/change-password",
+                "https://task-manager-api-en4z.onrender.com/change-password",
                 {
                     method: "PUT",
                     headers: {
@@ -159,7 +159,7 @@ function Profile({ settingsOnly = false }) {
             const token = sessionStorage.getItem("token");
 
             const response = await fetch(
-                "http://localhost:5001/request-email-change",
+                "https://task-manager-api-en4z.onrender.com/request-email-change",
                 {
                     method: "POST",
                     headers: {
@@ -211,7 +211,7 @@ function Profile({ settingsOnly = false }) {
             const token = sessionStorage.getItem("token");
 
             const response = await fetch(
-                "http://localhost:5001/verify-email-change",
+                "https://task-manager-api-en4z.onrender.com/verify-email-change",
                 {
                     method: "POST",
                     headers: {
@@ -275,7 +275,7 @@ function Profile({ settingsOnly = false }) {
             const token = sessionStorage.getItem("token");
 
             const response = await fetch(
-                "http://localhost:5001/profile",
+                "https://task-manager-api-en4z.onrender.com/profile",
                 {
                     method: "PUT",
                     headers: {

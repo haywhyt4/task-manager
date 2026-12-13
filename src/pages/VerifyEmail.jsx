@@ -17,7 +17,7 @@ function VerifyEmail({ showToast }) {
 
     async function handleResendCode() {
         try {
-            const response = await fetch("http://localhost:5001/resend-verification", {
+            const response = await fetch("https://task-manager-api-en4z.onrender.com/resend-verification", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"
@@ -44,7 +44,7 @@ function VerifyEmail({ showToast }) {
         event.preventDefault();
 
         try {
-            const response = await fetch("http://localhost:5001/verify-email", {
+            const response = await fetch("https://task-manager-api-en4z.onrender.com/verify-email", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"

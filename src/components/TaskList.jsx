@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from "react";
 import { logout } from "../utils/auth";
 import TaskCard from "./TaskCard";
-const API_URL = "http://localhost:5001";
+const API_URL = "https://task-manager-api-en4z.onrender.com";
 
 function TaskList({ filter, setFilter, setToast }) {
     const [tasks, setTasks] = useState([]);
