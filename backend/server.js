@@ -68,30 +68,37 @@ function getVerificationExpiry() {
     return new Date(Date.now() + 10 * 60 * 1000);
 }
 
-async function sendVerificationEmail(email, code) {
-    const response = await fetch("https://api.resend.com/emails", {
+
+async function sendVerificationEmail(
+    email,
+    code,
+    subject = "Verify Your Task Manager Account"
+) {
+    const response = await fetch(process.env.EMAIL_SERVICE_URL, {
         method: "POST",
         headers: {
-            "Authorization": `Bearer ${process.env.RESEND_API_KEY}`,
             "Content-Type": "application/json"
         },
         body: JSON.stringify({
-            from: "Task Manager <onboarding@resend.dev>",
-            to: [email],
-            subject: "Verify Your Task Manager Account",
-            text: `Your verification code is ${code}. It expires in 10 minutes.`
+            token: process.env.EMAIL_API_SECRET,
+            email,
+            code,
+            subject
         })
     });
 
     const result = await response.json();
 
-    if (!response.ok) {
-        console.error("Resend email error:", result);
-        throw new Error("Unable to send verification email.");
+    if (!response.ok || !result.success) {
+        console.error("Google Apps Script email error:", result);
+        throw new Error(
+            result.message || "Unable to send verification email."
+        );
     }
 
     console.log("Verification email sent successfully.");
 }
+
 
 const app = express();
 
@@ -565,34 +572,15 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
             [newEmail, hashedCode, expiresAt, req.user.id]
         );
 
+
+
         // Send verification email
         try {
-            const response = await fetch("https://api.resend.com/emails", {
-                method: "POST",
-                headers: {
-                    "Authorization": `Bearer ${process.env.RESEND_API_KEY}`,
-                    "Content-Type": "application/json"
-                },
-                body: JSON.stringify({
-                    from: "Task Manager <onboarding@resend.dev>",
-                    to: [newEmail],
-                    subject: "Verify Your New Email Address",
-                    html: `
-            <h2>Email Change Verification</h2>
-            <p>Your verification code is:</p>
-            <h1>${verificationCode}</h1>
-            <p>This code expires in 10 minutes.</p>
-            <p>If you did not request this change, please ignore this email.</p>
-        `
-                })
-            });
-
-            const result = await response.json();
-
-            if (!response.ok) {
-                console.error("Resend email error:", result);
-                throw new Error("Unable to send email change verification.");
-            }
+            await sendVerificationEmail(
+                newEmail,
+                verificationCode,
+                "Verify Your New Email Address"
+            );
 
         } catch (emailError) {
             console.error("Email sending failed:", emailError);
@@ -600,11 +588,11 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
             // Clear pending email details if sending fails
             await db.query(
                 `UPDATE users
-     SET pending_email = NULL,
-         pending_email_code_hash = NULL,
-         pending_email_code_expires_at = NULL,
-         pending_email_code_sent_at = NULL
-     WHERE id = $1`,
+                 SET pending_email = NULL,
+                     pending_email_code_hash = NULL,
+                     pending_email_code_expires_at = NULL,
+                     pending_email_code_sent_at = NULL
+                 WHERE id = $1`,
                 [req.user.id]
             );
 
@@ -612,11 +600,12 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
                 error: "Failed to send verification email. Please try again."
             });
         }
+
         // Record when the verification email was sent
         await db.query(
             `UPDATE users
-     SET pending_email_code_sent_at = CURRENT_TIMESTAMP
-     WHERE id = $1`,
+             SET pending_email_code_sent_at = CURRENT_TIMESTAMP
+             WHERE id = $1`,
             [req.user.id]
         );
 
@@ -628,11 +617,13 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
     } catch (error) {
         console.error("Email change request error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             error: "Failed to request email change."
         });
     }
 });
+
+
 
 // Verify new email address
 app.post("/verify-email-change", authenticateToken, async (req, res) => {
