@@ -1,5 +1,3 @@
-
-
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -42,6 +40,16 @@ const emailChangeLimiter = rateLimit({
     }
 });
 
+const passwordChangeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: {
+        error: "Too many password-change attempts. Please try again after 15 minutes."
+    }
+});
+
 const resendLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 3,
@@ -52,7 +60,25 @@ const resendLimiter = rateLimit({
     }
 });
 
+const verifyEmailLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: {
+        error: "Too many verification attempts. Please try again after 15 minutes."
+    }
+});
 
+const verifyEmailChangeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: {
+        error: "Too many email-change verification attempts. Please try again after 15 minutes."
+    }
+});
 
 function generateVerificationCode() {
     return randomInt(100000, 1000000).toString();
@@ -68,12 +94,30 @@ function getVerificationExpiry() {
     return new Date(Date.now() + 10 * 60 * 1000);
 }
 
+function isValidDueDate(value) {
+    if (value === undefined || value === null || value === "") {
+        return true;
+    }
+
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return false;
+    }
+
+    const parsed = new Date(`${value}T00:00:00.000Z`);
+
+    return !Number.isNaN(parsed.getTime()) &&
+        parsed.toISOString().slice(0, 10) === value;
+}
 
 async function sendVerificationEmail(
     email,
     code,
     subject = "Verify Your Task Manager Account"
 ) {
+    if (!process.env.EMAIL_SERVICE_URL || !process.env.EMAIL_API_SECRET) {
+        throw new Error("Email service is not configured.");
+    }
+
     const response = await fetch(process.env.EMAIL_SERVICE_URL, {
         method: "POST",
         headers: {
@@ -84,21 +128,27 @@ async function sendVerificationEmail(
             email,
             code,
             subject
-        })
+        }),
+        signal: AbortSignal.timeout(15000)
     });
 
-    const result = await response.json();
+    let result;
 
-    if (!response.ok || !result.success) {
-        console.error("Google Apps Script email error:", result);
+    try {
+        result = await response.json();
+    } catch {
+        throw new Error("Email service returned an invalid response.");
+    }
+
+    if (!response.ok || !result?.success) {
+        console.error("Google Apps Script email service returned an error.");
         throw new Error(
-            result.message || "Unable to send verification email."
+            result?.message || "Unable to send verification email."
         );
     }
 
     console.log("Verification email sent successfully.");
 }
-
 
 const app = express();
 
@@ -114,7 +164,14 @@ app.use(cors({
     origin: allowedOrigins
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: "10kb" }));
+
+app.use((req, res, next) => {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+        req.body = {};
+    }
+    next();
+});
 
 // Test route
 app.get("/", (req, res) => {
@@ -136,29 +193,54 @@ app.get("/test-db", async (req, res) => {
         });
     }
 });
+
 // User registration
 app.post("/register", registerLimiter, async (req, res) => {
     try {
-        const name = req.body.name?.trim();
-        const email = req.body.email?.trim().toLowerCase();
-        const password = req.body.password;
+        const name = typeof req.body.name === "string"
+            ? req.body.name.trim()
+            : "";
+
+        const email = typeof req.body.email === "string"
+            ? req.body.email.trim().toLowerCase()
+            : "";
+
+        const password = typeof req.body.password === "string"
+            ? req.body.password
+            : "";
+
         if (!name || !email || !password) {
             return res.status(400).json({
                 error: "Please provide your name, email and password."
             });
         }
+
+        if (name.length > 100) {
+            return res.status(400).json({
+                error: "Name cannot exceed 100 characters."
+            });
+        }
+
+        if (Buffer.byteLength(password, "utf8") > 72) {
+            return res.status(400).json({
+                error: "Password must not exceed 72 bytes."
+            });
+        }
+
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-        if (email && !emailRegex.test(email)) {
+        if (!emailRegex.test(email)) {
             return res.status(400).json({
                 error: "Please provide a valid email address."
             });
         }
-        if (password && password.length < 8) {
+
+        if (password.length < 8) {
             return res.status(400).json({
                 error: "Password must be at least 8 characters long."
             });
         }
+
         const passwordChecks = [
             /[A-Z]/.test(password),
             /[a-z]/.test(password),
@@ -169,33 +251,37 @@ app.post("/register", registerLimiter, async (req, res) => {
 
         const passwordScore = passwordChecks.filter(Boolean).length;
 
-        if (password && passwordScore < 3) {
+        if (passwordScore < 3) {
             return res.status(400).json({
                 error: "Password is too weak. Use a combination of uppercase letters, lowercase letters, numbers and special characters."
             });
         }
 
         const existingUser = await db.query(
-            "SELECT * FROM users WHERE email = $1",
+            "SELECT id FROM users WHERE email = $1",
             [email]
         );
+
         if (existingUser.rows.length > 0) {
             return res.status(409).json({
                 error: "Email already registered."
             });
         }
+
         const verificationCode = generateVerificationCode();
         const verificationExpiry = getVerificationExpiry();
         const hashedVerificationCode = hashVerificationCode(verificationCode);
 
         const hashedPassword = await bcrypt.hash(password, 10);
+
         const result = await db.query(
             `INSERT INTO users
-    (name, email, password_hash, verification_code, verification_expires_at)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING id, name, email`,
+             (name, email, password_hash, verification_code, verification_expires_at)
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING id, name, email`,
             [name, email, hashedPassword, hashedVerificationCode, verificationExpiry]
         );
+
         await sendVerificationEmail(email, verificationCode);
 
         res.status(201).json({
@@ -205,6 +291,13 @@ app.post("/register", registerLimiter, async (req, res) => {
 
     } catch (error) {
         console.error("Registration error:", error);
+
+        if (error.code === "23505") {
+            return res.status(409).json({
+                error: "Email already registered."
+            });
+        }
+
         res.status(500).json({
             error: "Registration failed"
         });
@@ -212,47 +305,72 @@ app.post("/register", registerLimiter, async (req, res) => {
 });
 
 // Email verification
-app.post("/verify-email", async (req, res) => {
+app.post("/verify-email", verifyEmailLimiter, async (req, res) => {
     try {
-        const { email, code } = req.body;
-        if (!email || !code) {
+        const email = typeof req.body.email === "string"
+            ? req.body.email.trim().toLowerCase()
+            : "";
+
+        const code = typeof req.body.code === "string"
+            ? req.body.code.trim()
+            : "";
+
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(code)) {
             return res.status(400).json({
-                error: "Email and verification code are required."
+                error: "Please provide a valid email address and six-digit verification code."
             });
         }
+
         const result = await db.query(
             "SELECT * FROM users WHERE email = $1",
             [email]
         );
+
         if (result.rows.length === 0) {
             return res.status(404).json({
                 error: "No account found with this email address."
             });
         }
+
         const user = result.rows[0];
+
         if (user.is_verified) {
             return res.status(400).json({
                 error: "This account has already been verified."
             });
         }
+
         if (user.verification_code !== hashVerificationCode(code)) {
             return res.status(400).json({
                 error: "Invalid verification code."
             });
         }
+
         if (new Date(user.verification_expires_at) < new Date()) {
             return res.status(400).json({
                 error: "Verification code has expired. Please request a new one."
             });
         }
-        await db.query(
+
+        const verificationResult = await db.query(
             `UPDATE users
-     SET is_verified = TRUE,
-         verification_code = NULL,
-         verification_expires_at = NULL
-     WHERE id = $1`,
-            [user.id]
+             SET is_verified = TRUE,
+                 verification_code = NULL,
+                 verification_expires_at = NULL
+             WHERE id = $1
+               AND is_verified = FALSE
+               AND verification_code = $2
+               AND verification_expires_at > CURRENT_TIMESTAMP
+             RETURNING id`,
+            [user.id, hashVerificationCode(code)]
         );
+
+        if (verificationResult.rows.length === 0) {
+            return res.status(400).json({
+                error: "Verification code is invalid, expired, or has already been used."
+            });
+        }
+
         res.status(200).json({
             message: "Email verified successfully! You can now log in."
         });
@@ -268,11 +386,13 @@ app.post("/verify-email", async (req, res) => {
 // Resend verification code
 app.post("/resend-verification", resendLimiter, async (req, res) => {
     try {
-        const { email } = req.body;
+        const email = typeof req.body.email === "string"
+            ? req.body.email.trim().toLowerCase()
+            : "";
 
-        if (!email) {
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
             return res.status(400).json({
-                error: "Email address is required."
+                error: "Please provide a valid email address."
             });
         }
 
@@ -307,7 +427,19 @@ app.post("/resend-verification", resendLimiter, async (req, res) => {
             [hashedVerificationCode, verificationExpiry, user.id]
         );
 
-        await sendVerificationEmail(email, verificationCode);
+        try {
+            await sendVerificationEmail(email, verificationCode);
+        } catch (emailError) {
+            await db.query(
+                `UPDATE users
+                 SET verification_code = NULL,
+                     verification_expires_at = NULL
+                 WHERE id = $1 AND verification_code = $2`,
+                [user.id, hashedVerificationCode]
+            );
+
+            throw emailError;
+        }
 
         res.status(200).json({
             message: "A new verification code has been sent to your email."
@@ -324,42 +456,64 @@ app.post("/resend-verification", resendLimiter, async (req, res) => {
 // User login
 app.post("/login", loginLimiter, async (req, res) => {
     try {
-        const email = req.body.email?.trim().toLowerCase();
-        const password = req.body.password;
+        const email = typeof req.body.email === "string"
+            ? req.body.email.trim().toLowerCase()
+            : "";
+
+        const password = typeof req.body.password === "string"
+            ? req.body.password
+            : "";
+
         if (!email || !password) {
             return res.status(400).json({
                 error: "Please provide your email and password."
             });
         }
+
         const result = await db.query(
             "SELECT * FROM users WHERE email = $1",
             [email]
         );
+
         if (result.rows.length === 0) {
             return res.status(401).json({
                 error: "Invalid email or password."
             });
         }
+
         const user = result.rows[0];
+
         const isPasswordValid = await bcrypt.compare(
             password,
             user.password_hash
         );
+
         if (!isPasswordValid) {
             return res.status(401).json({
                 error: "Invalid email or password."
             });
         }
+
         if (!user.is_verified) {
             return res.status(403).json({
                 error: "Please verify your email before logging in."
             });
         }
+
+        if (!process.env.JWT_SECRET) {
+            console.error("JWT_SECRET is missing from environment variables.");
+
+            return res.status(500).json({
+                error: "Server authentication configuration error."
+            });
+        }
+
         const token = jwt.sign(
             { id: user.id },
             process.env.JWT_SECRET,
             { expiresIn: "1h" }
         );
+
         res.json({
             message: "Login successful!",
             token: token,
@@ -369,6 +523,7 @@ app.post("/login", loginLimiter, async (req, res) => {
                 email: user.email
             }
         });
+
     } catch (error) {
         console.error("Login error:", error);
 
@@ -378,13 +533,12 @@ app.post("/login", loginLimiter, async (req, res) => {
     }
 });
 
-
 // Get all tasks
 app.get("/tasks", authenticateToken, async (req, res) => {
     try {
         const result = await db.query(
             `SELECT id, text, completed, due_date, created_at, priority, status
-FROM tasks
+             FROM tasks
              WHERE user_id = $1
              ORDER BY id ASC`,
             [req.user.id]
@@ -426,61 +580,71 @@ app.get("/profile", authenticateToken, async (req, res) => {
     }
 });
 
-// Update user profile
+// Update user profile. Email changes must use the verified email-change flow.
 app.put("/profile", authenticateToken, async (req, res) => {
     try {
-        const { name, email } = req.body;
+        const name = typeof req.body.name === "string"
+            ? req.body.name.trim()
+            : "";
 
-        if (
-            typeof name !== "string" ||
-            typeof email !== "string" ||
-            !name.trim() ||
-            !email.trim()
-        ) {
+        if (!name) {
             return res.status(400).json({
-                error: "Name and email are required."
+                error: "A valid name is required."
             });
         }
 
-        const cleanName = name.trim();
-        const cleanEmail = email.trim().toLowerCase();
-
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-        if (!emailRegex.test(cleanEmail)) {
-            return res.status(400).json({
-                error: "Please provide a valid email address."
-            });
-        }
-
-        if (cleanName.length > 100) {
+        if (name.length > 100) {
             return res.status(400).json({
                 error: "Name cannot exceed 100 characters."
             });
         }
 
-        const existingUser = await db.query(
-            "SELECT id FROM users WHERE email = $1 AND id != $2",
-            [cleanEmail, req.user.id]
-        );
-        if (existingUser.rows.length > 0) {
-            return res.status(409).json({
-                error: "Email address is already in use."
-            });
+        // Keep compatibility with the current frontend, which may submit
+        // the existing email along with the name, but never allow an
+        // unverified email change through this endpoint.
+        if (req.body.email !== undefined) {
+            if (typeof req.body.email !== "string") {
+                return res.status(400).json({
+                    error: "Invalid email address."
+                });
+            }
+
+            const submittedEmail = req.body.email.trim().toLowerCase();
+
+            const currentUser = await db.query(
+                "SELECT email FROM users WHERE id = $1",
+                [req.user.id]
+            );
+
+            if (currentUser.rows.length === 0) {
+                return res.status(404).json({
+                    error: "User not found."
+                });
+            }
+
+            if (submittedEmail !== currentUser.rows[0].email.toLowerCase()) {
+                return res.status(400).json({
+                    error: "Please use the email-change verification process to change your email address."
+                });
+            }
         }
+
         const result = await db.query(
-            "UPDATE users SET name = $1, email = $2 WHERE id = $3 RETURNING id, name, email",
-            [cleanName, cleanEmail, req.user.id]
+            "UPDATE users SET name = $1 WHERE id = $2 RETURNING id, name, email",
+            [name, req.user.id]
         );
+
         if (result.rows.length === 0) {
             return res.status(404).json({
                 error: "User not found."
             });
         }
+
         res.json({
             message: "Profile updated successfully!",
             user: result.rows[0]
         });
+
     } catch (error) {
         console.error("Profile update error:", error);
 
@@ -530,6 +694,7 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
             "SELECT email, pending_email_code_sent_at FROM users WHERE id = $1",
             [req.user.id]
         );
+
         if (currentUser.rows.length === 0) {
             return res.status(404).json({
                 error: "User not found."
@@ -566,16 +731,26 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
         const expiresAt = getVerificationExpiry();
 
         // Save the pending email and verification details
-        await db.query(
+        const pendingUpdate = await db.query(
             `UPDATE users
              SET pending_email = $1,
                  pending_email_code_hash = $2,
-                 pending_email_code_expires_at = $3
-             WHERE id = $4`,
+                 pending_email_code_expires_at = $3,
+                 pending_email_code_sent_at = CURRENT_TIMESTAMP
+             WHERE id = $4
+               AND (
+                   pending_email_code_sent_at IS NULL
+                   OR pending_email_code_sent_at <= CURRENT_TIMESTAMP - INTERVAL '60 seconds'
+               )
+             RETURNING id`,
             [newEmail, hashedCode, expiresAt, req.user.id]
         );
 
-
+        if (pendingUpdate.rows.length === 0) {
+            return res.status(429).json({
+                error: "Please wait 60 seconds before requesting another verification code."
+            });
+        }
 
         // Send verification email
         try {
@@ -595,22 +770,16 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
                      pending_email_code_hash = NULL,
                      pending_email_code_expires_at = NULL,
                      pending_email_code_sent_at = NULL
-                 WHERE id = $1`,
-                [req.user.id]
+                 WHERE id = $1
+                   AND pending_email = $2
+                   AND pending_email_code_hash = $3`,
+                [req.user.id, newEmail, hashedCode]
             );
 
             return res.status(500).json({
                 error: "Failed to send verification email. Please try again."
             });
         }
-
-        // Record when the verification email was sent
-        await db.query(
-            `UPDATE users
-             SET pending_email_code_sent_at = CURRENT_TIMESTAMP
-             WHERE id = $1`,
-            [req.user.id]
-        );
 
         // Send success response
         res.json({
@@ -626,15 +795,15 @@ app.post("/request-email-change", authenticateToken, emailChangeLimiter, async (
     }
 });
 
-
-
 // Verify new email address
-app.post("/verify-email-change", authenticateToken, async (req, res) => {
+app.post("/verify-email-change", authenticateToken, verifyEmailChangeLimiter, async (req, res) => {
     try {
-        const { code } = req.body;
+        const code = typeof req.body.code === "string"
+            ? req.body.code.trim()
+            : "";
 
         // Validate verification code
-        if (typeof code !== "string" || !/^\d{6}$/.test(code)) {
+        if (!/^\d{6}$/.test(code)) {
             return res.status(400).json({
                 error: "A valid 6-digit verification code is required."
             });
@@ -643,10 +812,10 @@ app.post("/verify-email-change", authenticateToken, async (req, res) => {
         // Get pending email verification details
         const result = await db.query(
             `SELECT pending_email,
-            pending_email_code_hash,
-            pending_email_code_expires_at
-     FROM users
-     WHERE id = $1`,
+                    pending_email_code_hash,
+                    pending_email_code_expires_at
+             FROM users
+             WHERE id = $1`,
             [req.user.id]
         );
 
@@ -660,11 +829,15 @@ app.post("/verify-email-change", authenticateToken, async (req, res) => {
         const user = result.rows[0];
 
         // Check whether the verification code has expired
-        if (new Date() > new Date(user.pending_email_code_expires_at)) {
+        if (
+            !user.pending_email_code_expires_at ||
+            new Date() > new Date(user.pending_email_code_expires_at)
+        ) {
             return res.status(400).json({
                 error: "Verification code has expired. Please request a new one."
             });
         }
+
         // Hash the submitted verification code
         const hashedCode = hashVerificationCode(code);
 
@@ -687,18 +860,28 @@ app.post("/verify-email-change", authenticateToken, async (req, res) => {
             });
         }
 
-        // Update the user's email address
-        await db.query(
+        // Atomically apply the email change only if this exact code is still valid.
+        const updateResult = await db.query(
             `UPDATE users
-     SET email = $1,
-         is_verified = TRUE,
-         pending_email = NULL,
-         pending_email_code_hash = NULL,
-         pending_email_code_expires_at = NULL,
-         pending_email_code_sent_at = NULL
-     WHERE id = $2`,
-            [user.pending_email, req.user.id]
+             SET email = $1,
+                 is_verified = TRUE,
+                 pending_email = NULL,
+                 pending_email_code_hash = NULL,
+                 pending_email_code_expires_at = NULL,
+                 pending_email_code_sent_at = NULL
+             WHERE id = $2
+               AND pending_email = $1
+               AND pending_email_code_hash = $3
+               AND pending_email_code_expires_at > CURRENT_TIMESTAMP
+             RETURNING id`,
+            [user.pending_email, req.user.id, hashedCode]
         );
+
+        if (updateResult.rows.length === 0) {
+            return res.status(400).json({
+                error: "Verification code is invalid, expired, or has already been used."
+            });
+        }
 
         res.json({
             message: "Email address updated successfully."
@@ -707,6 +890,12 @@ app.post("/verify-email-change", authenticateToken, async (req, res) => {
     } catch (error) {
         console.error("Email change verification error:", error);
 
+        if (error.code === "23505") {
+            return res.status(409).json({
+                error: "This email address is already in use."
+            });
+        }
+
         res.status(500).json({
             error: "Failed to verify new email address."
         });
@@ -714,68 +903,92 @@ app.post("/verify-email-change", authenticateToken, async (req, res) => {
 });
 
 // Change user password
-app.put("/change-password", authenticateToken, async (req, res) => {
+app.put("/change-password", authenticateToken, passwordChangeLimiter, async (req, res) => {
     try {
-        const { currentPassword, newPassword } = req.body;
+        const currentPassword = typeof req.body.currentPassword === "string"
+            ? req.body.currentPassword
+            : "";
+
+        const newPassword = typeof req.body.newPassword === "string"
+            ? req.body.newPassword
+            : "";
+
         if (!currentPassword || !newPassword) {
             return res.status(400).json({
                 error: "Both current and new passwords are required."
             });
         }
+
+        if (Buffer.byteLength(newPassword, "utf8") > 72) {
+            return res.status(400).json({
+                error: "New password must not exceed 72 bytes."
+            });
+        }
+
         if (newPassword.length < 8) {
             return res.status(400).json({
                 error: "Password must be at least 8 characters long."
             });
         }
+
         if (!/^[A-Z]/.test(newPassword)) {
             return res.status(400).json({
                 error: "Password must start with a capital letter."
             });
         }
+
         const result = await db.query(
             "SELECT password_hash FROM users WHERE id = $1",
             [req.user.id]
         );
+
         if (result.rows.length === 0) {
             return res.status(404).json({
                 error: "User not found."
             });
         }
+
         const isPasswordValid = await bcrypt.compare(
             currentPassword,
             result.rows[0].password_hash
         );
+
         if (!isPasswordValid) {
             return res.status(401).json({
                 error: "Current password is incorrect."
             });
         }
+
         const isSamePassword = await bcrypt.compare(
             newPassword,
             result.rows[0].password_hash
         );
+
         if (isSamePassword) {
             return res.status(400).json({
                 error: "Your new password must be different from your current password."
             });
         }
+
         const hashedPassword = await bcrypt.hash(newPassword, 10);
+
         await db.query(
             "UPDATE users SET password_hash = $1 WHERE id = $2",
             [hashedPassword, req.user.id]
         );
+
         res.json({
             message: "Password changed successfully!"
         });
+
     } catch (error) {
         console.error("Password change error:", error);
+
         res.status(500).json({
             error: "Failed to change password."
         });
     }
 });
-
-
 
 // POST: Create a new task
 app.post("/tasks", authenticateToken, async (req, res) => {
@@ -794,14 +1007,14 @@ app.post("/tasks", authenticateToken, async (req, res) => {
             });
         }
 
-        if (due_date && isNaN(Date.parse(due_date))) {
+        if (!isValidDueDate(due_date)) {
             return res.status(400).json({
-                error: "Invalid due date."
+                error: "Due date must be a valid date in YYYY-MM-DD format."
             });
         }
 
         const validPriorities = ["High", "Medium", "Low"];
-        const taskPriority = priority || "Medium";
+        const taskPriority = priority ?? "Medium";
 
         if (!validPriorities.includes(taskPriority)) {
             return res.status(400).json({
@@ -810,7 +1023,7 @@ app.post("/tasks", authenticateToken, async (req, res) => {
         }
 
         const validStatuses = ["To Do", "In Progress", "Completed"];
-        const taskStatus = status || "To Do";
+        const taskStatus = status ?? "To Do";
 
         if (!validStatuses.includes(taskStatus)) {
             return res.status(400).json({
@@ -844,8 +1057,6 @@ app.post("/tasks", authenticateToken, async (req, res) => {
     }
 });
 
-
-
 // PUT: Update an existing task
 app.put("/tasks/:id", authenticateToken, async (req, res) => {
     try {
@@ -858,9 +1069,9 @@ app.put("/tasks/:id", authenticateToken, async (req, res) => {
             });
         }
 
-        if (due_date && isNaN(Date.parse(due_date))) {
+        if (!isValidDueDate(due_date)) {
             return res.status(400).json({
-                error: "Invalid due date."
+                error: "Due date must be a valid date in YYYY-MM-DD format."
             });
         }
 
@@ -883,7 +1094,7 @@ app.put("/tasks/:id", authenticateToken, async (req, res) => {
         }
 
         const validPriorities = ["High", "Medium", "Low"];
-        const taskPriority = priority || "Medium";
+        const taskPriority = priority ?? "Medium";
 
         if (!validPriorities.includes(taskPriority)) {
             return res.status(400).json({
@@ -921,7 +1132,7 @@ app.put("/tasks/:id", authenticateToken, async (req, res) => {
                 completed,
                 due_date || null,
                 taskPriority,
-                status || null,
+                status ?? null,
                 id,
                 req.user.id
             ]
@@ -944,7 +1155,6 @@ app.put("/tasks/:id", authenticateToken, async (req, res) => {
     }
 });
 
-
 // DELETE: Remove a task
 app.delete("/tasks/:id", authenticateToken, async (req, res) => {
     try {
@@ -960,15 +1170,18 @@ app.delete("/tasks/:id", authenticateToken, async (req, res) => {
             "DELETE FROM tasks WHERE id = $1 AND user_id = $2 RETURNING *",
             [id, req.user.id]
         );
+
         if (result.rows.length === 0) {
             return res.status(404).json({
                 error: "Task not found"
             });
         }
+
         res.json({
             message: "Task deleted successfully",
             deletedTask: result.rows[0]
         });
+
     } catch (error) {
         console.error("Error deleting task:", error);
 
