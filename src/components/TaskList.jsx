@@ -21,7 +21,7 @@ function TaskList({ filter, setFilter, setToast }) {
     const today = new Date().toLocaleDateString("en-CA");
 
     function handleAuthError(response) {
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
             logout();
             return true;
         }

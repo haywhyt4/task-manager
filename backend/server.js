@@ -139,7 +139,9 @@ app.get("/test-db", async (req, res) => {
 // User registration
 app.post("/register", registerLimiter, async (req, res) => {
     try {
-        const { name, email, password } = req.body;
+        const name = req.body.name?.trim();
+        const email = req.body.email?.trim().toLowerCase();
+        const password = req.body.password;
         if (!name || !email || !password) {
             return res.status(400).json({
                 error: "Please provide your name, email and password."
@@ -322,7 +324,8 @@ app.post("/resend-verification", resendLimiter, async (req, res) => {
 // User login
 app.post("/login", loginLimiter, async (req, res) => {
     try {
-        const { email, password } = req.body;
+        const email = req.body.email?.trim().toLowerCase();
+        const password = req.body.password;
         if (!email || !password) {
             return res.status(400).json({
                 error: "Please provide your email and password."

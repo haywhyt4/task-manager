@@ -20,6 +20,12 @@ function authenticateToken(req, res, next) {
         }
 
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+        if (!decoded || !Number.isInteger(decoded.id) || decoded.id <= 0) {
+            return res.status(401).json({
+                error: "Invalid authentication token."
+            });
+        }
         req.user = decoded;
         next();
     } catch (error) {
